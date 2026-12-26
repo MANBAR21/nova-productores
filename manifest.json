@@ -1,0 +1,25 @@
+{
+  "name": "Nova Eventos",
+  "short_name": "Nova Eventos",
+  "description": "Llamado a lista, viáticos, taxis y costos de los eventos de Nova Corp",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#E9ECEE",
+  "theme_color": "#1F2A30",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

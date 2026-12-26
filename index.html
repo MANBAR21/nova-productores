@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="theme-color" content="#1F2A30"/>
+<title>Nova Eventos</title>
+<link rel="manifest" href="manifest.json"/>
+<link rel="icon" href="icon-192.png"/>
+<link rel="apple-touch-icon" href="icon-192.png"/>
+<meta name="apple-mobile-web-app-title" content="Nova Eventos"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<!--
+  Nova Eventos (app de productores) — app del Registrador de costos (fase 2).
+  Se publica sola en su propio repositorio: manbar21.github.io/nova-productores
+  (scripts/deploy-productor.ps1); no comparte dirección con el cotizador.
+  Diseño: docs/designs/registrador-costos.md. Base: migraciones 024 a 028.
+  Desde la 028 la pantalla de inicio son las JORNADAS: cada hoja del cuadro de
+  viáticos (EVENTOS <MES>.xlsx) que tiene viáticos hoy. En cada jornada:
+  llamado a lista con el viático de cada persona, ajustes (falta / otro valor /
+  no va) y taxis o gastos a nombre de quien los pagó, que se suman a su viático.
+  Lee solo vistas (v_registrador_*) y escribe solo por funciones
+  (registrar_costo, anular_costo, marcar_asistencia, guardar_documento): la base
+  revisa permisos, ventana del evento, soporte obligatorio y quién pagó.
+  Sin señal: costos y llamado a lista quedan en una cola local (IndexedDB) con
+  su foto y se envían al volver la señal; cada envío lleva client_uuid, así que
+  reenviar nunca duplica.
+  El productor no ve precios de venta, costos estimados ni márgenes.
+-->
+<style>
+:root{--fondo:#E9ECEE;--panel:#fff;--linea:#CBD1D6;--grafito:#1F2A30;--gris:#5E6B73;--nova:#2E9AB3;--nova-osc:#1F7A8F;
+  --alerta:#B45309;--alerta-f:#FFF4E0;--dano:#C8372D;--dano-f:#FBE9E7;--ok:#2F8F5B;--ok-f:#E3F2E9;--radio:10px}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--fondo);color:var(--grafito);font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.35}
+body{min-height:100vh;padding-bottom:calc(30px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:5;background:var(--grafito);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;display:flex;align-items:center;gap:10px}
+header h1{font-size:17px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header button{background:none;border:0;color:#fff;font-size:15px;padding:6px;cursor:pointer}
+#barraRed{display:none;background:var(--alerta-f);color:var(--alerta);font-size:13px;padding:7px 14px;text-align:center}
+main{padding:12px;max-width:640px;margin:0 auto}
+.card{background:var(--panel);border:1px solid var(--linea);border-radius:var(--radio);padding:12px 14px;margin-bottom:10px}
+.card h2{font-size:16px;margin-bottom:4px}
+.sub{color:var(--gris);font-size:13px}
+.btn{display:block;width:100%;min-height:48px;border:0;border-radius:var(--radio);background:var(--nova);color:#fff;font-size:16px;font-weight:700;cursor:pointer;margin-top:8px}
+.btn.sec{background:#fff;color:var(--nova-osc);border:1.5px solid var(--nova)}
+.btn.rojo{background:var(--dano)}
+.btn:disabled{opacity:.55}
+label.campo{display:block;margin-top:10px;font-size:13px;color:var(--gris);font-weight:600}
+label.campo input,label.campo select,label.campo textarea{display:block;width:100%;margin-top:4px;min-height:46px;font-size:16px;padding:8px 10px;border:1px solid var(--linea);border-radius:8px;background:#fff;color:var(--grafito);font-family:inherit}
+label.campo textarea{min-height:80px}
+.tabs{display:flex;gap:4px;overflow-x:auto;margin:-2px 0 10px;padding-bottom:2px}
+.tabs button{flex:0 0 auto;border:1px solid var(--linea);background:#fff;border-radius:20px;padding:8px 13px;font-size:14px;cursor:pointer;color:var(--grafito)}
+.tabs button.on{background:var(--nova);color:#fff;border-color:var(--nova)}
+.fila{display:flex;gap:8px;align-items:center}
+.fila>*{flex:1}
+.chip{display:inline-block;font-size:12px;border-radius:10px;padding:2px 8px;background:#eef1f3;color:var(--gris);margin-right:4px}
+.chip.ok{background:var(--ok-f);color:var(--ok)}
+.chip.al{background:var(--alerta-f);color:var(--alerta)}
+.chip.no{background:var(--dano-f);color:var(--dano)}
+.aviso{background:var(--alerta-f);color:var(--alerta);border-radius:8px;padding:8px 10px;font-size:14px;margin-top:8px}
+.error{background:var(--dano-f);color:var(--dano);border-radius:8px;padding:8px 10px;font-size:14px;margin-top:8px}
+.okmsg{background:var(--ok-f);color:var(--ok);border-radius:8px;padding:8px 10px;font-size:14px;margin-top:8px}
+.vacio{color:var(--gris);font-size:14px;text-align:center;padding:18px 6px}
+.item{padding:9px 0;border-bottom:1px solid #eef0f2}
+.item:last-child{border-bottom:0}
+.monto{font-weight:700;white-space:nowrap}
+.persona{display:flex;align-items:center;gap:6px;padding:8px 0;border-bottom:1px solid #eef0f2}
+.persona .nom{flex:1;font-size:15px}
+.persona button{border:1px solid var(--linea);background:#fff;border-radius:8px;min-width:40px;min-height:40px;font-size:13px;font-weight:700;cursor:pointer}
+.persona button.on.presente{background:var(--ok);color:#fff;border-color:var(--ok)}
+.persona button.on.tarde{background:var(--alerta);color:#fff;border-color:var(--alerta)}
+.persona button.on.ausente{background:var(--dano);color:#fff;border-color:var(--dano)}
+.radios label{display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px;color:var(--grafito);font-weight:400}
+.radios input{width:20px;height:20px}
+.oculto{display:none!important}
+.area{font-weight:700;font-size:13px;color:var(--nova-osc);margin:10px 0 2px;text-transform:uppercase}
+</style>
+</head>
+<body>
+<header>
+  <button id="btnAtras" class="oculto" aria-label="Volver">‹ Volver</button>
+  <h1 id="titulo">Nova Eventos</h1>
+  <button id="btnSalir" class="oculto">Salir</button>
+</header>
+<div id="barraRed"></div>
+<main>
+
+<!-- Ingreso -->
+<section id="vLogin" class="oculto">
+  <div class="card">
+    <h2>Entrar</h2>
+    <p class="sub">Con tu correo y contraseña de Nova.</p>
+    <form id="fLogin">
+      <label class="campo">Correo<input id="inCorreo" type="email" autocomplete="username" required/></label>
+      <label class="campo">Contraseña<input id="inClave" type="password" autocomplete="current-password" required/></label>
+      <button class="btn" id="btnEntrar">Entrar</button>
+    </form>
+    <div id="msgLogin"></div>
+  </div>
+</section>
+
+<!-- Sin permiso -->
+<section id="vSinPermiso" class="oculto">
+  <div class="card"><h2>Tu cuenta no tiene acceso</h2>
+  <p class="sub">Pídele a Camilo que active el registro de costos para tu cuenta.</p></div>
+</section>
+
+<!-- Eventos en curso -->
+<section id="vLista" class="oculto">
+  <p class="sub" style="margin:0 2px 8px">Eventos con viáticos hoy en el cuadro. Toca uno para el llamado a lista.</p>
+  <div id="listaJornadas"></div>
+  <div id="colaResumen"></div>
+  <div id="bloqueEventos" class="oculto">
+    <div class="area" style="margin-top:16px">Eventos de cotizaciones</div>
+    <div id="listaEventos"></div>
+  </div>
+</section>
+
+<!-- Jornada: llamado a lista del dia -->
+<section id="vJornada" class="oculto">
+  <div class="card" id="cabJornada"></div>
+  <div id="panelJornada"></div>
+</section>
+
+<!-- Ajuste de viatico / agregar persona -->
+<section id="vAjuste" class="oculto">
+  <form class="card" id="fAjuste">
+    <h2 id="aTitulo">Ajustar viático</h2>
+    <div id="aPersonaFila"></div>
+    <label class="campo" id="wANombre">Nombre<input id="aNombre" maxlength="80"/></label>
+    <label class="campo" id="wAArea">Área
+      <select id="aArea"><option>TARIMA Y ESTRUCTURA</option><option>LUCES</option><option>SONIDO</option><option>PANTALLA</option><option>PLANTA</option><option>CONDUCTORES</option><option>PRODUCTOR</option><option>OTRO</option></select></label>
+    <div class="radios" id="wATipo">
+      <label><input type="radio" name="aTipo" value="valor"/> Otro valor de viático</label>
+      <label><input type="radio" name="aTipo" value="quitar"/> No va / no le corresponde viático</label>
+    </div>
+    <label class="campo" id="wAValor">Valor del viático (pesos)<input id="aValor" inputmode="numeric" placeholder="0"/></label>
+    <label class="campo">Motivo<input id="aMotivo" maxlength="160" placeholder="Ej: quedó de líder, llegó de refuerzo"/></label>
+    <div id="aMsg"></div>
+    <button class="btn" id="btnGuardarAjuste">Enviar a Camilo</button>
+    <button type="button" class="btn sec" id="btnCancelarAjuste">Cancelar</button>
+    <p class="sub" style="margin-top:8px">Camilo lo revisa antes de pagar. El cuadro no cambia hasta que él lo apruebe.</p>
+  </form>
+</section>
+
+<!-- Evento -->
+<section id="vEvento" class="oculto">
+  <div class="card" id="cabEvento"></div>
+  <div class="tabs" id="tabsEvento">
+    <button data-t="costos" class="on">Costos</button>
+    <button data-t="lista">Llamado a lista</button>
+    <button data-t="equipos">Equipos</button>
+    <button data-t="personal">Personal</button>
+    <button data-t="notas">Notas</button>
+  </div>
+  <div id="panelEvento"></div>
+</section>
+
+<!-- Registrar costo -->
+<section id="vCosto" class="oculto">
+  <form class="card" id="fCosto">
+    <h2>Registrar costo</h2>
+    <label class="campo">Tipo
+      <select id="cTipo" required>
+        <option value="taxi">Taxi</option>
+        <option value="insumo">Insumo / compra</option>
+        <option value="transporte">Transporte (no taxi)</option>
+        <option value="proveedor">Proveedor</option>
+        <option value="viatico">Viático</option>
+        <option value="otro">Otro</option>
+      </select></label>
+    <label class="campo">Descripción<input id="cDesc" placeholder="Ej: Taxi bodega - hotel, baterías AA" maxlength="160"/></label>
+    <label class="campo">Valor (pesos)<input id="cMonto" inputmode="numeric" placeholder="0" required/></label>
+    <label class="campo">Fecha del gasto<input id="cFecha" type="date" required/></label>
+    <label class="campo">¿Para quién fue? (opcional)<input id="cPersona" placeholder="Ej: montajista que usó el taxi" maxlength="80"/></label>
+    <div class="campo" style="margin-top:12px;font-size:13px;color:var(--gris);font-weight:600">¿Quién lo pagó?</div>
+    <div class="radios">
+      <label><input type="radio" name="cPago" value="nova"/> Nova directamente</label>
+      <label><input type="radio" name="cPago" value="yo"/> Yo (me lo reembolsan)</label>
+      <label><input type="radio" name="cPago" value="otro"/> Otra persona (se le reembolsa)</label>
+    </div>
+    <label class="campo oculto" id="wReemb">¿A quién se le reembolsa?<input id="cReemb" maxlength="80"/></label>
+    <label class="campo">Foto o captura de la factura (obligatoria)
+      <input id="cFoto" type="file" accept="image/*,application/pdf"/></label>
+    <div id="cAlerta"></div>
+    <div id="cMsg"></div>
+    <button class="btn" id="btnGuardarCosto">Guardar costo</button>
+    <button type="button" class="btn sec" id="btnCancelarCosto">Cancelar</button>
+  </form>
+</section>
+
+</main>
+
+<script src="vendor/supabase.min.js"></script>
+<script>
+'use strict';
+const SUPABASE_URL='https://vzqbieygdablitjajrem.supabase.co';
+const SUPABASE_KEY='sb_publishable_mFnZrCeHfkGR5UFYzgQCcw_c14Zrf3h';
+const sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pesos=n=>'$'+Math.round(Number(n)||0).toLocaleString('es-CO');
+const hoyBogota=()=>new Date(Date.now()-5*3600e3).toISOString().slice(0,10);
+const fechaCorta=f=>{if(!f)return 'sin fecha';const[a,m,d]=f.split('-');return d+'/'+m+'/'+a;};
+const nuevoUuid=()=>crypto.randomUUID?crypto.randomUUID():'10000000-1000-4000-8000-100000000000'.replace(/[018]/g,c=>(c^crypto.getRandomValues(new Uint8Array(1))[0]&15>>c/4).toString(16));
+const TIPOS={honorario:'Honorario',viatico:'Viático',taxi:'Taxi',transporte:'Transporte',insumo:'Insumo',proveedor:'Proveedor',otro:'Otro'};
+const LS_EVENTOS='novaProdEventos', LS_REGLAS='novaProdReglas', LS_YO='novaProdYo', LS_JORNADAS='novaProdJornadas', LS_LISTAS='novaProdListas';
+
+let yo=null, eventos=[], ev=null, tabActual='costos', fechaLista=null, reglas=[];
+let jornadas=[], jor=null, listaJor=[], ctxCosto=null, ctxAjuste=null;
+
+// ── Vistas ────────────────────────────────────────────────────────────
+function ver(id,titulo,atras){
+  ['vLogin','vSinPermiso','vLista','vEvento','vCosto','vJornada','vAjuste'].forEach(v=>$(v).classList.toggle('oculto',v!==id));
+  $('titulo').textContent=titulo||'Nova Eventos';
+  $('btnAtras').classList.toggle('oculto',!atras);
+  $('btnAtras').onclick=atras||null;
+  $('btnSalir').classList.toggle('oculto',id==='vLogin');
+  window.scrollTo(0,0);
+}
+function red(){
+  const b=$('barraRed');
+  if(!navigator.onLine){b.style.display='block';b.textContent='Sin señal: lo que registres se guarda en el teléfono y se envía solo cuando vuelva la señal.';}
+  else b.style.display='none';
+}
+window.addEventListener('online',()=>{red();procesarCola();});
+window.addEventListener('offline',red);
+
+// ── Ingreso ──────────────────────────────────────────────────────────
+$('fLogin').onsubmit=async e=>{
+  e.preventDefault();$('btnEntrar').disabled=true;$('msgLogin').innerHTML='';
+  const{error}=await sb.auth.signInWithPassword({email:$('inCorreo').value.trim(),password:$('inClave').value});
+  $('btnEntrar').disabled=false;
+  if(error){$('msgLogin').innerHTML='<div class="error">No se pudo entrar: '+esc(error.message)+'</div>';return;}
+  $('inClave').value='';arrancar();
+};
+$('btnSalir').onclick=async()=>{
+  if(!confirm('¿Salir de la cuenta?'))return;
+  await sb.auth.signOut();localStorage.removeItem(LS_YO);localStorage.removeItem(LS_EVENTOS);yo=null;ver('vLogin','Entrar');
+};
+
+async function arrancar(){
+  red();
+  const{data:{session}}=await sb.auth.getSession();
+  if(!session){
+    // Sin sesión pero sin señal: si ya había entrado en este teléfono, deja trabajar con lo guardado.
+    const c=leer(LS_YO);
+    if(!navigator.onLine&&c){yo=c;eventos=leer(LS_EVENTOS)||[];reglas=leer(LS_REGLAS)||[];jornadas=leer(LS_JORNADAS)||[];pintarLista();return;}
+    ver('vLogin','Entrar');return;
+  }
+  if(navigator.onLine){
+    const{data,error}=await sb.from('v_mis_permisos_costos').select('*').maybeSingle();
+    if(!error&&data){yo=data;guardar(LS_YO,yo);}
+  }
+  if(!yo)yo=leer(LS_YO);
+  if(!yo||!yo.registrar){ver('vSinPermiso','Sin acceso');return;}
+  await cargarEventos();
+  procesarCola();
+}
+async function cargarJornadas(){
+  if(navigator.onLine){
+    const{data,error}=await sb.from('v_jornadas').select('*').gte('fecha',diaMas(hoyBogota(),-3)).lte('fecha',hoyBogota())
+      .order('fecha',{ascending:false}).order('titulo');
+    if(!error){jornadas=data||[];guardar(LS_JORNADAS,jornadas);}
+  }
+  if(!jornadas.length)jornadas=leer(LS_JORNADAS)||[];
+}
+function leer(k){try{return JSON.parse(localStorage.getItem(k)||'null');}catch(e){return null;}}
+function guardar(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+
+// ── Eventos en curso ─────────────────────────────────────────────────
+async function cargarEventos(){
+  await cargarJornadas();
+  if(navigator.onLine){
+    const[r1,r2]=await Promise.all([
+      sb.from('v_registrador_eventos').select('*').order('fecha_inicio',{ascending:true}),
+      sb.from('v_costo_alertas_reglas').select('*')]);
+    if(!r1.error){eventos=r1.data||[];guardar(LS_EVENTOS,eventos);}
+    if(!r2.error){reglas=r2.data||[];guardar(LS_REGLAS,reglas);}
+  }
+  if(!eventos.length)eventos=leer(LS_EVENTOS)||[];
+  if(!reglas.length)reglas=leer(LS_REGLAS)||[];
+  pintarLista();
+}
+function enCurso(e){
+  if(!e.fecha_inicio)return false;
+  const h=hoyBogota(),fin=e.fecha_fin||e.fecha_inicio;
+  const menos=d=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()-2);return x.toISOString().slice(0,10);};
+  const mas=d=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+3);return x.toISOString().slice(0,10);};
+  return h>=menos(e.fecha_inicio)&&h<=mas(fin);
+}
+function pintarLista(){
+  ver('vLista','Viáticos de hoy'+(yo&&yo.nombre?' · '+yo.nombre:''));
+  pintarJornadas();
+  // Quien verifica ve todos los eventos en la base; aquí se muestran solo los en curso.
+  const lista=eventos.filter(enCurso);
+  $('listaEventos').innerHTML=lista.length?lista.map(e=>
+    '<div class="card" data-ev="'+e.evento_id+'" style="cursor:pointer"><h2>'+esc(e.nombre)+'</h2>'+
+    '<div class="sub">'+fechaCorta(e.fecha_inicio)+(e.fecha_fin&&e.fecha_fin!==e.fecha_inicio?' a '+fechaCorta(e.fecha_fin):'')+
+    (e.lugar?' · '+esc(e.lugar):'')+(e.salon?' · '+esc(e.salon):'')+'</div>'+
+    '<div style="margin-top:6px"><span class="chip">'+(e.costos_registrados||0)+' costos</span></div></div>').join('')
+    :'';
+  $('bloqueEventos').classList.toggle('oculto',!lista.length);
+  $('listaEventos').querySelectorAll('[data-ev]').forEach(c=>c.onclick=()=>abrirEvento(+c.dataset.ev));
+  pintarResumenCola();
+}
+
+// ── Evento ───────────────────────────────────────────────────────────
+function abrirEvento(id){
+  ev=eventos.find(e=>e.evento_id===id);if(!ev)return;
+  ver('vEvento',ev.nombre,pintarLista);
+  $('cabEvento').innerHTML='<h2>'+esc(ev.nombre)+'</h2><div class="sub">'+esc(ev.codigo||'')+' · '+fechaCorta(ev.fecha_inicio)+
+    (ev.fecha_fin&&ev.fecha_fin!==ev.fecha_inicio?' a '+fechaCorta(ev.fecha_fin):'')+
+    (ev.lugar?'<br>'+esc(ev.lugar):'')+(ev.salon?' · '+esc(ev.salon):'')+'</div>';
+  fechaLista=null;
+  tab(tabActual);
+}
+$('tabsEvento').querySelectorAll('button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
+function tab(t){
+  tabActual=t;
+  $('tabsEvento').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
+  ({costos:pintarCostos,lista:pintarLista2,equipos:pintarEquipos,personal:pintarPersonal,notas:pintarNotas})[t]();
+}
+function porArea(items){
+  const g={};(items||[]).forEach(i=>{const a=i.area||'Otros';(g[a]=g[a]||[]).push(i);});return g;
+}
+function pintarEquipos(){
+  const g=porArea(ev.equipos);
+  $('panelEvento').innerHTML='<div class="card">'+(Object.keys(g).length?Object.entries(g).map(([a,its])=>
+    '<div class="area">'+esc(a)+'</div>'+its.map(i=>'<div class="item">'+(i.cantidad!=null?'<b>'+esc(i.cantidad)+'</b> × ':'')+esc(i.descripcion)+'</div>').join('')).join('')
+    :'<div class="vacio">La cotización no tiene equipos.</div>')+'</div>';
+}
+function pintarPersonal(){
+  const p=ev.personal_planeado||[];
+  $('panelEvento').innerHTML='<div class="card">'+(p.length?p.map(x=>
+    '<div class="item"><b>'+esc(x.cantidad)+'</b> × '+esc(x.area)+' · '+esc(String(x.nivel||'').replace(/_/g,' '))+(x.dias?' · '+esc(x.dias)+' días':'')+'</div>').join('')
+    :'<div class="vacio">La cotización no tiene personal planeado.</div>')+'</div>';
+}
+
+// ── Costos ───────────────────────────────────────────────────────────
+async function pintarCostos(){
+  const p=$('panelEvento');
+  p.innerHTML='<button class="btn" id="btnNuevoCosto">+ Registrar costo</button><div id="listaCostos" style="margin-top:10px"><div class="vacio">Cargando…</div></div>';
+  $('btnNuevoCosto').onclick=abrirFormCosto;
+  const pend=(await colaTodos()).filter(x=>x.tipo==='costo'&&x.payload.evento_id===ev.evento_id);
+  let filas=[];
+  if(navigator.onLine){
+    const{data,error}=await sb.from('v_registrador_costos').select('*').eq('evento_id',ev.evento_id).order('creado_en',{ascending:false});
+    if(error){$('listaCostos').innerHTML='<div class="error">'+esc(error.message)+'</div>';return;}
+    filas=data||[];
+  }
+  let html='';
+  if(pend.length)html+='<div class="card"><div class="area">Por enviar (sin señal)</div>'+pend.map(x=>
+    '<div class="item"><div class="fila"><span>'+esc(TIPOS[x.payload.tipo])+(x.payload.descripcion?' · '+esc(x.payload.descripcion):'')+'</span><span class="monto" style="flex:0">'+pesos(x.payload.monto)+'</span></div>'+
+    (x.error?'<div class="error">No se pudo enviar: '+esc(x.error)+' <a href="#" data-descartar="'+x.id+'">Descartar</a></div>':'<span class="chip al">pendiente de envío</span>')+'</div>').join('')+'</div>';
+  if(!navigator.onLine)html+='<div class="vacio">Sin señal: los costos ya enviados se ven cuando vuelva la señal.</div>';
+  else if(!filas.length&&!pend.length)html+='<div class="vacio">Todavía no hay costos en este evento.</div>';
+  else if(filas.length){
+    const total=filas.filter(f=>f.estado!=='anulado').reduce((a,f)=>a+Number(f.monto||0),0);
+    html+='<div class="card"><div class="fila"><span class="sub">Total registrado</span><span class="monto" style="flex:0">'+pesos(total)+'</span></div></div>';
+    html+='<div class="card">'+filas.map(f=>{
+      const est=f.estado==='verificado'?'<span class="chip ok">verificado</span>':f.estado==='anulado'?'<span class="chip no">anulado</span>':'<span class="chip">registrado</span>';
+      const pago=f.pagado_por==='reembolso'?'<span class="chip '+(f.reembolso_estado==='pagado'?'ok':'al')+'">reembolso a '+esc(f.reembolsar_a_nombre)+(f.reembolso_estado==='pagado'?' · pagado':' · pendiente')+'</span>':'<span class="chip">pagó Nova</span>';
+      return '<div class="item" style="'+(f.estado==='anulado'?'opacity:.55':'')+'"><div class="fila"><span><b>'+esc(TIPOS[f.tipo]||f.tipo)+'</b>'+(f.descripcion?' · '+esc(f.descripcion):'')+'</span><span class="monto" style="flex:0">'+pesos(f.monto)+'</span></div>'+
+        '<div class="sub">'+fechaCorta(f.fecha_gasto)+(f.persona?' · para '+esc(f.persona):'')+' · registró '+esc(f.registrado_por||'')+'</div>'+
+        '<div style="margin-top:4px">'+est+pago+(f.alerta?'<span class="chip al">⚠ '+esc(f.alerta)+'</span>':'')+'</div>'+
+        (f.motivo_anulacion?'<div class="sub">Motivo: '+esc(f.motivo_anulacion)+'</div>':'')+
+        '<div style="margin-top:4px">'+(f.soporte_path?'<a href="#" data-soporte="'+esc(f.soporte_path)+'">Ver factura</a> ':'')+
+        (f.es_mio&&f.estado==='registrado'?' · <a href="#" data-anular="'+f.id+'" style="color:var(--dano)">Anular</a>':'')+'</div></div>';
+    }).join('')+'</div>';
+  }
+  $('listaCostos').innerHTML=html;
+  $('listaCostos').querySelectorAll('[data-soporte]').forEach(a=>a.onclick=async e=>{
+    e.preventDefault();
+    const{data,error}=await sb.storage.from('costos-soportes').createSignedUrl(a.dataset.soporte,120);
+    if(error){alert('No se pudo abrir: '+error.message);return;}window.open(data.signedUrl,'_blank','noopener');
+  });
+  $('listaCostos').querySelectorAll('[data-anular]').forEach(a=>a.onclick=async e=>{
+    e.preventDefault();
+    const m=prompt('¿Por qué se anula este costo?');if(!m||!m.trim())return;
+    const{error}=await sb.rpc('anular_costo',{p_id:+a.dataset.anular,p_motivo:m.trim()});
+    if(error){alert('No se pudo anular: '+error.message);return;}pintarCostos();
+  });
+  $('listaCostos').querySelectorAll('[data-descartar]').forEach(a=>a.onclick=async e=>{
+    e.preventDefault();if(!confirm('¿Descartar este costo que no se pudo enviar?'))return;await colaBorrar(+a.dataset.descartar);pintarCostos();
+  });
+}
+
+// ctx: undefined = costo del evento (cotización); {jornada, persona} = taxi o gasto de una jornada del cuadro
+function abrirFormCosto(ctx){
+  ctxCosto=(ctx&&ctx.jornada)?ctx:null;
+  ver('vCosto',ctxCosto?'Taxi o gasto':'Registrar costo',volverDeCosto);
+  $('fCosto').reset();$('cMsg').innerHTML='';$('cAlerta').innerHTML='';$('wReemb').classList.add('oculto');
+  $('cFecha').value=ctxCosto?ctxCosto.jornada.fecha:hoyBogota();$('cFecha').max=ctxCosto?ctxCosto.jornada.fecha:hoyBogota();
+  $('cFecha').min=ctxCosto?ctxCosto.jornada.fecha:'';$('cFecha').readOnly=!!ctxCosto;
+  $('cPersona').closest('label').classList.toggle('oculto',!!ctxCosto);
+  if(ctxCosto&&ctxCosto.persona){
+    document.querySelector('input[name=cPago][value=otro]').checked=true;
+    $('wReemb').classList.remove('oculto');$('cReemb').value=ctxCosto.persona;
+  }
+  $('btnGuardarCosto').disabled=false;
+}
+function volverDeCosto(){if(ctxCosto){volverJornada();return;}ver('vEvento',ev.nombre,pintarLista);tab('costos');}
+$('btnCancelarCosto').onclick=()=>volverDeCosto();
+document.querySelectorAll('input[name=cPago]').forEach(r=>r.onchange=()=>{
+  $('wReemb').classList.toggle('oculto',r.value!=='otro'||!r.checked);revisarAlerta();
+});
+function montoNum(){return parseInt(String($('cMonto').value).replace(/[^\d]/g,''),10)||0;}
+$('cMonto').oninput=()=>{const n=montoNum();$('cMonto').value=n?n.toLocaleString('es-CO'):'';revisarAlerta();};
+$('cTipo').onchange=revisarAlerta;$('cDesc').oninput=revisarAlerta;
+function revisarAlerta(){
+  const t=$('cTipo').value,d=$('cDesc').value.toLowerCase(),m=montoNum();
+  const al=reglas.filter(r=>r.tipo===t&&m>Number(r.umbral)&&(!r.palabra_clave||d.includes(String(r.palabra_clave).toLowerCase())));
+  $('cAlerta').innerHTML=al.length?'<div class="aviso">⚠ '+al.map(r=>esc(r.mensaje)).join('; ')+'. Se guarda igual y Camilo lo revisa.</div>':'';
+}
+
+// Reduce fotos a 1600 px JPEG: suficiente para leer una factura y sube rápido con mala señal.
+function comprimir(file){
+  if(!/^image\//.test(file.type))return Promise.resolve({blob:file,ext:(file.name.split('.').pop()||'pdf').toLowerCase().replace(/[^a-z0-9]/g,'')||'pdf',tipo:file.type||'application/pdf'});
+  return new Promise((ok,mal)=>{
+    const img=new Image(),url=URL.createObjectURL(file);
+    img.onload=()=>{
+      const k=Math.min(1,1600/Math.max(img.width,img.height)),c=document.createElement('canvas');
+      c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+      URL.revokeObjectURL(url);c.toBlob(b=>b?ok({blob:b,ext:'jpg',tipo:'image/jpeg'}):mal(new Error('no se pudo leer la foto')),'image/jpeg',0.75);
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);mal(new Error('no se pudo leer la foto'));};
+    img.src=url;
+  });
+}
+
+$('fCosto').onsubmit=async e=>{
+  e.preventDefault();
+  const msg=t=>$('cMsg').innerHTML=t;
+  const pago=(document.querySelector('input[name=cPago]:checked')||{}).value;
+  const monto=montoNum(),file=($('cFoto').files||[])[0];
+  if(!monto){msg('<div class="error">Escribe el valor.</div>');return;}
+  if(!pago){msg('<div class="error">Indica quién lo pagó.</div>');return;}
+  if(pago==='otro'&&!$('cReemb').value.trim()){msg('<div class="error">Escribe a quién se le reembolsa.</div>');return;}
+  if(!file){msg('<div class="error">Falta la foto o captura de la factura.</div>');return;}
+  if(file.size>15*1024*1024){msg('<div class="error">El archivo es muy grande (máximo 15 MB).</div>');return;}
+  $('btnGuardarCosto').disabled=true;msg('<div class="sub">Guardando…</div>');
+  let foto;try{foto=await comprimir(file);}catch(err){msg('<div class="error">'+esc(err.message)+'</div>');$('btnGuardarCosto').disabled=false;return;}
+  const cu=nuevoUuid();
+  if(ctxCosto){
+    const j=ctxCosto.jornada;
+    const pj={client_uuid:cu,hoja_id:j.hoja_id,fecha_gasto:j.fecha,tipo:$('cTipo').value,descripcion:$('cDesc').value.trim(),monto,
+      pagado_por:pago==='nova'?'nova':'reembolso',reembolsar_a_usuario_id:pago==='yo'?yo.usuario_id:null,
+      reembolsar_a_nombre:pago==='yo'?yo.nombre:(pago==='otro'?$('cReemb').value.trim():null),
+      soporte_path:'jornada/'+j.hoja_id+'/'+cu+'.'+foto.ext};
+    await colaAgregar({tipo:'costo_j',payload:pj,blob:foto.blob,blobTipo:foto.tipo});
+    const rj=await procesarCola();
+    msg('<div class="okmsg">'+(rj.enviados&&!rj.pendientes?'Guardado.':'Guardado en el teléfono. Se envía solo cuando haya señal.')+(pj.pagado_por==='reembolso'?' Se le suma a '+esc(pj.reembolsar_a_nombre)+' con su viático.':'')+'</div>');
+    setTimeout(volverJornada,900);return;
+  }
+  const payload={client_uuid:cu,evento_id:ev.evento_id,tipo:$('cTipo').value,descripcion:$('cDesc').value.trim(),
+    monto,fecha_gasto:$('cFecha').value,persona_nombre:$('cPersona').value.trim()||null,
+    pagado_por:pago==='nova'?'nova':'reembolso',
+    reembolsar_a_usuario_id:pago==='yo'?yo.usuario_id:null,
+    reembolsar_a_nombre:pago==='yo'?yo.nombre:(pago==='otro'?$('cReemb').value.trim():null),
+    soporte_path:ev.evento_id+'/'+cu+'.'+foto.ext};
+  await colaAgregar({tipo:'costo',payload,blob:foto.blob,blobTipo:foto.tipo});
+  const r=await procesarCola();
+  if(r.enviados&&!r.pendientes){msg('<div class="okmsg">Guardado.</div>');}
+  else msg('<div class="okmsg">Guardado en el teléfono. Se envía solo cuando haya señal.</div>');
+  setTimeout(()=>{ver('vEvento',ev.nombre,pintarLista);tab('costos');},700);
+};
+
+// ── Llamado a lista ──────────────────────────────────────────────────
+function diasEvento(){
+  const out=[],ini=ev.fecha_inicio,fin=ev.fecha_fin||ev.fecha_inicio;if(!ini)return out;
+  const d=new Date(ini+'T12:00:00Z');
+  while(d.toISOString().slice(0,10)<=fin&&out.length<31){out.push(d.toISOString().slice(0,10));d.setUTCDate(d.getUTCDate()+1);}
+  return out;
+}
+async function pintarLista2(){
+  const dias=diasEvento();
+  if(!fechaLista)fechaLista=dias.includes(hoyBogota())?hoyBogota():(dias[0]||hoyBogota());
+  const p=$('panelEvento');
+  p.innerHTML=(dias.length>1?'<div class="tabs">'+dias.map(d=>'<button data-dia="'+d+'" class="'+(d===fechaLista?'on':'')+'">'+fechaCorta(d)+'</button>').join('')+'</div>':'')+
+    '<div class="card"><div id="listaPersonas"><div class="vacio">Cargando…</div></div>'+
+    '<form id="fPersona" class="fila" style="margin-top:10px"><input id="inPersona" placeholder="Agregar persona" maxlength="80" style="min-height:46px;font-size:16px;padding:8px;border:1px solid var(--linea);border-radius:8px"/>'+
+    '<button class="btn" style="flex:0 0 90px;margin:0">Agregar</button></form>'+
+    '<p class="sub" style="margin-top:8px">P = presente · T = tarde · A = ausente. La lista base del cuadro de viáticos llega cuando se conecte Drive.</p></div>';
+  p.querySelectorAll('[data-dia]').forEach(b=>b.onclick=()=>{fechaLista=b.dataset.dia;pintarLista2();});
+  $('fPersona').onsubmit=e=>{e.preventDefault();const n=$('inPersona').value.trim();if(!n)return;marcar(n,'presente');$('inPersona').value='';};
+  let filas=[];
+  if(navigator.onLine){
+    const{data,error}=await sb.from('v_evento_asistencia').select('*').eq('evento_id',ev.evento_id).eq('fecha',fechaLista).order('persona_nombre');
+    if(error){$('listaPersonas').innerHTML='<div class="error">'+esc(error.message)+'</div>';return;}
+    filas=data||[];
+  }
+  // Lo pendiente de la cola manda sobre lo de la base (es lo más reciente).
+  const pend=(await colaTodos()).filter(x=>x.tipo==='asistencia'&&x.payload.evento_id===ev.evento_id&&x.payload.fecha===fechaLista);
+  const mapa=new Map(filas.map(f=>[f.persona_nombre.trim().toLowerCase(),{nombre:f.persona_nombre,estado:f.estado,pend:false}]));
+  pend.forEach(x=>mapa.set(x.payload.persona_nombre.trim().toLowerCase(),{nombre:x.payload.persona_nombre,estado:x.payload.estado,pend:true}));
+  const ls=[...mapa.values()].sort((a,b)=>a.nombre.localeCompare(b.nombre,'es'));
+  const n={presente:0,tarde:0,ausente:0};ls.forEach(x=>n[x.estado]++);
+  $('listaPersonas').innerHTML=(ls.length?'<div class="sub" style="margin-bottom:4px">'+n.presente+' presentes · '+n.tarde+' tarde · '+n.ausente+' ausentes</div>'+ls.map(x=>
+    '<div class="persona"><span class="nom">'+esc(x.nombre)+(x.pend?' <span class="chip al">por enviar</span>':'')+'</span>'+
+    ['presente','tarde','ausente'].map(s=>'<button data-p="'+esc(x.nombre)+'" data-s="'+s+'" class="'+s+(x.estado===s?' on':'')+'">'+s[0].toUpperCase()+'</button>').join('')+'</div>').join('')
+    :'<div class="vacio">Nadie en la lista de este día todavía.</div>')+
+    (!navigator.onLine?'<div class="aviso">Sin señal: se ven solo las marcas hechas en este teléfono.</div>':'');
+  $('listaPersonas').querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>marcar(b.dataset.p,b.dataset.s));
+}
+async function marcar(nombre,estado){
+  const h=new Date(Date.now()-5*3600e3).toISOString().slice(11,16);
+  await colaAgregar({tipo:'asistencia',payload:{client_uuid:nuevoUuid(),evento_id:ev.evento_id,fecha:fechaLista,persona_nombre:nombre,estado,hora:h}});
+  await procesarCola();pintarLista2();
+}
+
+// ── Jornadas (cuadro de viáticos, migración 028) ─────────────────────
+function diaMas(d,n){const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+n);return x.toISOString().slice(0,10);}
+const nomDia=f=>{const h=hoyBogota();return f===h?'Hoy':f===diaMas(h,-1)?'Ayer':fechaCorta(f);};
+const clave=n=>String(n||'').trim().toLowerCase();
+
+function pintarJornadas(){
+  const h=hoyBogota();
+  // Hoy, siempre. Días anteriores solo si el llamado quedó abierto.
+  const ls=jornadas.filter(j=>j.fecha===h||!j.cerrado);
+  $('listaJornadas').innerHTML=ls.length?ls.map(j=>{
+    const est=j.cerrado?'<span class="chip ok">llamado cerrado</span>':'<span class="chip al">'+j.marcados+' de '+j.en_lista+' marcados</span>';
+    return '<div class="card" data-hoja="'+j.hoja_id+'" data-fecha="'+j.fecha+'" style="cursor:pointer"><h2>'+esc(j.titulo||j.sheet_name)+'</h2>'+
+      '<div class="sub">'+nomDia(j.fecha)+' · '+j.con_viatico+' con viático · cuadro '+pesos(j.total_cuadro)+'</div>'+
+      '<div style="margin-top:6px">'+est+(j.ausentes?'<span class="chip no">'+j.ausentes+' ausentes</span>':'')+
+      (j.ajustes?'<span class="chip al">'+j.ajustes+' ajustes</span>':'')+(Number(j.gastos)?'<span class="chip">taxis/gastos '+pesos(j.gastos)+'</span>':'')+'</div></div>';
+  }).join(''):'<div class="vacio">Hoy no hay viáticos en el cuadro. Si debería haber, avísale a Camilo: el cuadro se lee del Drive cada 30 minutos.</div>';
+  $('listaJornadas').querySelectorAll('[data-hoja]').forEach(c=>c.onclick=()=>abrirJornada(+c.dataset.hoja,c.dataset.fecha));
+}
+
+function abrirJornada(hoja,fecha){
+  jor=jornadas.find(j=>j.hoja_id===hoja&&j.fecha===fecha);if(!jor)return;
+  ver('vJornada',jor.titulo||jor.sheet_name,()=>{cargarJornadas().then(pintarLista);});
+  pintarJornada();
+}
+const volverJornada=()=>{ver('vJornada',jor.titulo||jor.sheet_name,()=>{cargarJornadas().then(pintarLista);});pintarJornada();};
+
+async function pintarJornada(){
+  $('cabJornada').innerHTML='<h2>'+esc(jor.titulo||jor.sheet_name)+'</h2><div class="sub">'+nomDia(jor.fecha)+' ('+fechaCorta(jor.fecha)+') · hoja «'+esc(jor.sheet_name.trim())+'» de '+esc(jor.file_name||'')+'</div>'+
+    (jor.evento_id&&eventos.find(e=>e.evento_id===jor.evento_id)?'<button class="btn sec" id="btnVerEvento">Ver equipos y notas del evento</button>':'');
+  if($('btnVerEvento'))$('btnVerEvento').onclick=()=>{abrirEvento(jor.evento_id);tab('equipos');};
+  const p=$('panelJornada');
+  p.innerHTML='<div class="card"><div id="resumenJor" class="sub"></div><div id="listaJor"><div class="vacio">Cargando…</div></div>'+
+    '<button class="btn sec" id="btnAgregarPersona">+ Agregar persona</button></div>'+
+    '<button class="btn" id="btnGastoJor">+ Taxi o gasto</button>'+
+    '<div id="gastosJor" style="margin-top:10px"></div>'+
+    '<p class="sub" style="margin:8px 2px">P presente · T tarde · A ausente (ausente = sin viático). Toca un nombre para ajustar su viático o agregarle un taxi.</p>';
+  $('btnAgregarPersona').onclick=()=>abrirAjuste(null);
+  $('btnGastoJor').onclick=()=>abrirFormCosto({jornada:jor,persona:null});
+  const k='j'+jor.hoja_id+'_'+jor.fecha, cache=leer(LS_LISTAS)||{};
+  if(navigator.onLine){
+    const{data,error}=await sb.from('v_jornada_lista').select('*').eq('hoja_id',jor.hoja_id).eq('fecha',jor.fecha);
+    if(error){$('listaJor').innerHTML='<div class="error">'+esc(error.message)+'</div>';return;}
+    listaJor=data||[];cache[k]=listaJor;guardar(LS_LISTAS,cache);
+  }else listaJor=cache[k]||[];
+  // Lo que está en la cola manda: es lo más reciente.
+  const cola=await colaTodos();
+  const pendA=cola.filter(x=>x.tipo==='asist_j'&&x.payload.hoja_id===jor.hoja_id&&x.payload.fecha===jor.fecha);
+  const pendR=cola.filter(x=>x.tipo==='ajuste_j'&&x.payload.hoja_id===jor.hoja_id&&x.payload.fecha===jor.fecha);
+  const pendG=cola.filter(x=>x.tipo==='costo_j'&&x.payload.hoja_id===jor.hoja_id&&x.payload.fecha_gasto===jor.fecha);
+  const mapa=new Map(listaJor.map(f=>[clave(f.persona_nombre),Object.assign({},f)]));
+  pendR.forEach(x=>{const c=clave(x.payload.persona);const f=mapa.get(c)||{persona_nombre:x.payload.persona,area:x.payload.area,con_viatico:true,valor_cuadro:null,gastos:0};
+    f.reporte={tipo:x.payload.tipo,valor:x.payload.valor,estado:'por enviar'};mapa.set(c,f);});
+  pendA.forEach(x=>{const c=clave(x.payload.persona_nombre);const f=mapa.get(c)||{persona_nombre:x.payload.persona_nombre,area:x.payload.area,con_viatico:false,gastos:0};
+    f.estado=x.payload.estado;f.pend=true;mapa.set(c,f);});
+  pendG.forEach(x=>{if(x.payload.pagado_por!=='reembolso')return;const f=mapa.get(clave(x.payload.reembolsar_a_nombre));if(f)f.gastos=Number(f.gastos||0)+Number(x.payload.monto);});
+  const ls=[...mapa.values()];
+  const n={presente:0,tarde:0,ausente:0,sin:0};ls.forEach(x=>{if(x.estado)n[x.estado]++;else n.sin++;});
+  $('resumenJor').innerHTML=n.presente+' presentes · '+n.tarde+' tarde · '+n.ausente+' ausentes · '+(n.sin?'<b>'+n.sin+' sin marcar</b>':'todos marcados ✓');
+  const g=porArea(ls);
+  const orden=['TARIMA Y ESTRUCTURA','LUCES','SONIDO','PANTALLA','PLANTA','CONDUCTORES','PRODUCTOR'];
+  const areas=Object.keys(g).sort((a,b)=>((orden.indexOf(a)+1)||99)-((orden.indexOf(b)+1)||99));
+  $('listaJor').innerHTML=ls.length?areas.map(a=>'<div class="area">'+esc(a)+'</div>'+g[a].sort((x,y)=>x.persona_nombre.localeCompare(y.persona_nombre,'es')).map(x=>{
+    const r=x.reporte, v=x.con_viatico&&x.valor_cuadro!=null?(x.estado==='ausente'?'<s>'+pesos(x.valor_cuadro)+'</s> ausente: sin viático':pesos(x.valor_cuadro)):'sin viático';
+    const aj=r?(r.tipo==='quitar'?'<span class="chip no">no va ('+esc(r.estado)+')</span>':'<span class="chip al">'+(r.tipo==='falta'?'agregado':'ajuste')+' '+pesos(r.valor)+' ('+esc(r.estado)+')</span>'):'';
+    return '<div class="persona"><span class="nom" data-quien="'+esc(x.persona_nombre)+'" style="cursor:pointer">'+esc(x.persona_nombre)+
+      '<br><span class="sub">'+v+'</span> '+aj+(Number(x.gastos)?'<span class="chip">+ '+pesos(x.gastos)+' taxi/gasto</span>':'')+
+      (x.nota?'<br><span class="sub">📝 '+esc(x.nota)+'</span>':'')+(x.pend?' <span class="chip al">por enviar</span>':'')+'</span>'+
+      ['presente','tarde','ausente'].map(s=>'<button data-p="'+esc(x.persona_nombre)+'" data-a="'+esc(x.area||'')+'" data-s="'+s+'" class="'+s+(x.estado===s?' on':'')+'">'+s[0].toUpperCase()+'</button>').join('')+'</div>'+
+      '<div class="fila oculto" data-menu="'+esc(x.persona_nombre)+'" style="padding:6px 0 10px">'+
+      '<button class="btn sec" style="margin:0;min-height:42px;font-size:14px" data-ajustar="'+esc(x.persona_nombre)+'">Ajustar viático</button>'+
+      '<button class="btn sec" style="margin:0;min-height:42px;font-size:14px" data-taxi="'+esc(x.persona_nombre)+'">+ Taxi / gasto</button></div>';
+  }).join('')).join(''):'<div class="vacio">El cuadro no tiene personas para este día.</div>';
+  $('listaJor').querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>marcarJ(b.dataset.p,b.dataset.a,b.dataset.s));
+  $('listaJor').querySelectorAll('[data-quien]').forEach(el=>el.onclick=()=>{
+    $('listaJor').querySelectorAll('[data-menu]').forEach(m=>m.classList.toggle('oculto',m.dataset.menu!==el.dataset.quien||!m.classList.contains('oculto')));});
+  $('listaJor').querySelectorAll('[data-ajustar]').forEach(b=>b.onclick=()=>menuPersona(b.dataset.ajustar,'1'));
+  $('listaJor').querySelectorAll('[data-taxi]').forEach(b=>b.onclick=()=>menuPersona(b.dataset.taxi,'2'));
+  pintarGastosJor(pendG,[...pendA,...pendR].filter(x=>x.error));
+}
+
+async function marcarJ(nombre,area,estado){
+  const h=new Date(Date.now()-5*3600e3).toISOString().slice(11,16);
+  await colaAgregar({tipo:'asist_j',payload:{client_uuid:nuevoUuid(),hoja_id:jor.hoja_id,fecha:jor.fecha,persona_nombre:nombre,area:area||null,estado,hora:h}});
+  await procesarCola();pintarJornada();
+}
+
+function menuPersona(nombre,op){
+  const x=listaJor.find(f=>clave(f.persona_nombre)===clave(nombre))||{persona_nombre:nombre};
+  if(op==='1'){
+    if(!(x.con_viatico&&x.valor_cuadro!=null)){abrirAjuste(null,x);return;} // sin viático en el cuadro: se agrega como faltante
+    abrirAjuste(x);
+  }else if(op==='2')abrirFormCosto({jornada:jor,persona:x.persona_nombre});
+}
+
+// persona del cuadro con viático -> ajuste valor/quitar; sin persona -> agregar faltante (falta)
+function abrirAjuste(x,base){
+  ctxAjuste={persona:x};
+  ver('vAjuste',x?'Ajustar viático':'Agregar persona',volverJornada);
+  $('fAjuste').reset();$('aMsg').innerHTML='';$('btnGuardarAjuste').disabled=false;
+  $('aTitulo').textContent=x?'Ajustar viático':'Agregar persona con viático';
+  $('aPersonaFila').innerHTML=x?'<div class="sub"><b>'+esc(x.persona_nombre)+'</b> · '+esc(x.area||'')+' · en el cuadro: '+pesos(x.valor_cuadro)+'</div>':
+    '<div class="sub">Para alguien que trabajó hoy y no está en el cuadro (o está sin valor). Queda marcado presente.</div>';
+  $('wANombre').classList.toggle('oculto',!!x);$('wAArea').classList.toggle('oculto',!!x);$('wATipo').classList.toggle('oculto',!x);
+  $('wAValor').classList.remove('oculto');
+  if(base){$('aNombre').value=base.persona_nombre||'';if(base.area)$('aArea').value=base.area;}
+}
+document.querySelectorAll('input[name=aTipo]').forEach(r=>r.onchange=()=>$('wAValor').classList.toggle('oculto',r.value==='quitar'&&r.checked));
+$('aValor').oninput=()=>{const n=parseInt($('aValor').value.replace(/[^\d]/g,''),10)||0;$('aValor').value=n?n.toLocaleString('es-CO'):'';};
+$('btnCancelarAjuste').onclick=volverJornada;
+$('fAjuste').onsubmit=async e=>{
+  e.preventDefault();
+  const msg=t=>$('aMsg').innerHTML=t, x=ctxAjuste.persona;
+  const valor=parseInt($('aValor').value.replace(/[^\d]/g,''),10)||0, motivo=$('aMotivo').value.trim();
+  let payload;
+  if(x){
+    const tipo=(document.querySelector('input[name=aTipo]:checked')||{}).value;
+    if(!tipo){msg('<div class="error">Escoge: otro valor o no va.</div>');return;}
+    if(tipo==='valor'&&!valor){msg('<div class="error">Escribe el valor.</div>');return;}
+    payload={client_uuid:nuevoUuid(),hoja_id:jor.hoja_id,fecha:jor.fecha,persona:x.persona_nombre,area:x.area,tipo,valor:tipo==='valor'?valor:null,motivo};
+  }else{
+    const nom=$('aNombre').value.trim();
+    if(!nom){msg('<div class="error">Escribe el nombre.</div>');return;}
+    if(!valor){msg('<div class="error">Escribe el valor del viático.</div>');return;}
+    payload={client_uuid:nuevoUuid(),hoja_id:jor.hoja_id,fecha:jor.fecha,persona:nom,area:$('aArea').value,tipo:'falta',valor,motivo};
+  }
+  if(motivo.length<3){msg('<div class="error">Escribe el motivo (para que Camilo lo entienda).</div>');return;}
+  $('btnGuardarAjuste').disabled=true;
+  await colaAgregar({tipo:'ajuste_j',payload});
+  if(!x)await colaAgregar({tipo:'asist_j',payload:{client_uuid:nuevoUuid(),hoja_id:jor.hoja_id,fecha:jor.fecha,persona_nombre:payload.persona,area:payload.area,estado:'presente'}});
+  const r=await procesarCola();
+  msg('<div class="okmsg">'+(r.pendientes?'Guardado en el teléfono. Se envía cuando haya señal.':'Enviado a Camilo.')+'</div>');
+  setTimeout(volverJornada,600);
+};
+
+async function pintarGastosJor(pendG,errores){
+  let filas=[];
+  if(navigator.onLine){
+    const{data,error}=await sb.from('v_jornada_costos').select('*').eq('hoja_id',jor.hoja_id).eq('fecha_gasto',jor.fecha).order('creado_en',{ascending:false});
+    if(!error)filas=data||[];
+  }
+  let html='';
+  const errHtml=(errores||[]).map(x=>'<div class="error">No se pudo enviar ('+(x.tipo==='asist_j'?'llamado de '+esc(x.payload.persona_nombre):'ajuste de '+esc(x.payload.persona))+'): '+esc(x.error)+' <a href="#" data-descartar="'+x.id+'">Descartar</a></div>').join('');
+  if(pendG.length)html+=pendG.map(x=>'<div class="item"><div class="fila"><span>'+esc(TIPOS[x.payload.tipo])+(x.payload.reembolsar_a_nombre?' · '+esc(x.payload.reembolsar_a_nombre):'')+'</span><span class="monto" style="flex:0">'+pesos(x.payload.monto)+'</span></div>'+
+    (x.error?'<div class="error">No se pudo enviar: '+esc(x.error)+' <a href="#" data-descartar="'+x.id+'">Descartar</a></div>':'<span class="chip al">por enviar</span>')+'</div>').join('');
+  html+=filas.map(f=>'<div class="item" style="'+(f.estado==='anulado'?'opacity:.55':'')+'"><div class="fila"><span><b>'+esc(TIPOS[f.tipo]||f.tipo)+'</b>'+(f.descripcion?' · '+esc(f.descripcion):'')+'</span><span class="monto" style="flex:0">'+pesos(f.monto)+'</span></div>'+
+    '<div class="sub">'+(f.pagado_por==='reembolso'?'Se le suma a '+esc(f.reembolsar_a_nombre):'Pagó Nova')+' · registró '+esc(f.registrado_por||'')+'</div>'+
+    (f.alerta?'<span class="chip al">⚠ '+esc(f.alerta)+'</span>':'')+(f.estado==='anulado'?'<span class="chip no">anulado</span>':'')+
+    '<div>'+(f.soporte_path?'<a href="#" data-soporte="'+esc(f.soporte_path)+'">Ver soporte</a>':'')+(f.es_mio&&f.estado==='registrado'?' · <a href="#" data-anular="'+f.id+'" style="color:var(--dano)">Anular</a>':'')+'</div></div>').join('');
+  $('gastosJor').innerHTML=errHtml+(html?'<div class="card"><div class="area">Taxis y gastos del día</div>'+html+'</div>':'');
+  $('gastosJor').querySelectorAll('[data-soporte]').forEach(a=>a.onclick=async e=>{e.preventDefault();
+    const{data,error}=await sb.storage.from('costos-soportes').createSignedUrl(a.dataset.soporte,120);
+    if(error){alert('No se pudo abrir: '+error.message);return;}window.open(data.signedUrl,'_blank','noopener');});
+  $('gastosJor').querySelectorAll('[data-anular]').forEach(a=>a.onclick=async e=>{e.preventDefault();
+    const m=prompt('¿Por qué se anula?');if(!m||!m.trim())return;
+    const{error}=await sb.rpc('anular_costo',{p_id:+a.dataset.anular,p_motivo:m.trim()});if(error){alert(error.message);return;}pintarJornada();});
+  $('gastosJor').querySelectorAll('[data-descartar]').forEach(a=>a.onclick=async e=>{e.preventDefault();if(!confirm('¿Descartar?'))return;await colaBorrar(+a.dataset.descartar);pintarJornada();});
+}
+
+// ── Notas ────────────────────────────────────────────────────────────
+async function pintarNotas(){
+  const p=$('panelEvento');
+  if(!navigator.onLine){p.innerHTML='<div class="vacio">Las notas necesitan señal.</div>';return;}
+  p.innerHTML='<div class="vacio">Cargando…</div>';
+  const{data,error}=await sb.rpc('listar_documentos',{p_cotizacion_id:ev.cotizacion_raiz_id});
+  if(error){p.innerHTML='<div class="error">'+esc(error.message)+'</div>';return;}
+  const docs=data.documentos||[];
+  p.innerHTML='<div class="card">'+(docs.length?docs.map(x=>'<div class="item"><b>'+(x.tipo==='nota'?'📝 ':x.tipo==='enlace'?'🔗 ':'📎 ')+
+      (x.tipo==='enlace'?'<a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">'+esc(x.titulo)+'</a>':esc(x.titulo))+'</b>'+
+      (x.contenido_md?'<div style="white-space:pre-wrap;font-size:14px;margin-top:3px">'+esc(x.contenido_md)+'</div>':'')+
+      (x.tipo==='archivo'?'<div><a href="#" data-arch="'+esc(x.storage_path)+'">Abrir archivo</a></div>':'')+
+      '<div class="sub">'+esc(x.creado_por||'')+'</div></div>').join(''):'<div class="vacio">No hay notas.</div>')+'</div>'+
+    (data.puede_escribir?'<form class="card" id="fNota"><label class="campo">Nota nueva<textarea id="inNota" placeholder="Ej: llegada de equipos, novedades del montaje"></textarea></label><button class="btn">Guardar nota</button></form>':'');
+  p.querySelectorAll('[data-arch]').forEach(a=>a.onclick=async e=>{
+    e.preventDefault();const{data:u,error:er}=await sb.storage.from('evento-archivos').createSignedUrl(a.dataset.arch,120);
+    if(er){alert(er.message);return;}window.open(u.signedUrl,'_blank','noopener');
+  });
+  if($('fNota'))$('fNota').onsubmit=async e=>{
+    e.preventDefault();const t=$('inNota').value.trim();if(!t)return;
+    const{error:er}=await sb.rpc('guardar_documento',{payload:{cotizacion_id:ev.cotizacion_raiz_id,tipo:'nota',titulo:'Nota de '+(yo.nombre||'productor'),contenido_md:t,client_uuid:nuevoUuid()}});
+    if(er){alert('No se pudo guardar: '+er.message);return;}pintarNotas();
+  };
+}
+
+// ── Cola sin señal (IndexedDB) ───────────────────────────────────────
+let _db=null;
+function db(){
+  if(_db)return Promise.resolve(_db);
+  return new Promise((ok,mal)=>{const r=indexedDB.open('novaProductor',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('cola',{keyPath:'id',autoIncrement:true});
+    r.onsuccess=()=>{_db=r.result;ok(_db);};r.onerror=()=>mal(r.error);});
+}
+async function tx(modo,fn){const d=await db();return new Promise((ok,mal)=>{const t=d.transaction('cola',modo),s=t.objectStore('cola');const r=fn(s);t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>mal(t.error);});}
+const colaAgregar=x=>tx('readwrite',s=>s.add(Object.assign({creado:Date.now()},x)));
+const colaTodos=()=>tx('readonly',s=>s.getAll()).then(r=>r||[]);
+const colaBorrar=id=>tx('readwrite',s=>s.delete(id));
+const colaPoner=x=>tx('readwrite',s=>s.put(x));
+const esDeRed=e=>!navigator.onLine||/fetch|network|timeout|Load failed/i.test(String(e&&e.message||e));
+
+let _procesando=null;
+function procesarCola(){
+  if(_procesando)return _procesando;
+  _procesando=(async()=>{
+    let enviados=0;
+    const items=await colaTodos();
+    for(const x of items){
+      if(!navigator.onLine)break;
+      if(x.error)continue; // rechazado por la base: espera que el productor lo descarte
+      try{
+        if(x.tipo==='costo'||x.tipo==='costo_j'){
+          if(x.blob&&!x.subido){
+            const{error}=await sb.storage.from('costos-soportes').upload(x.payload.soporte_path,x.blob,{upsert:false,contentType:x.blobTipo});
+            if(error&&!/exists|duplicate/i.test(error.message))throw error;
+            x.subido=true;await colaPoner(x);
+          }
+          const{error}=await sb.rpc(x.tipo==='costo_j'?'registrar_costo_jornada':'registrar_costo',{payload:x.payload});if(error)throw error;
+        }else if(x.tipo==='asist_j'){
+          const{error}=await sb.rpc('marcar_asistencia_jornada',{payload:x.payload});if(error)throw error;
+        }else if(x.tipo==='ajuste_j'){
+          const{error}=await sb.rpc('reportar_viatico_jornada',{payload:x.payload});if(error)throw error;
+        }else if(x.tipo==='asistencia'){
+          const{error}=await sb.rpc('marcar_asistencia',{payload:x.payload});if(error)throw error;
+        }
+        await colaBorrar(x.id);enviados++;
+      }catch(e){
+        if(esDeRed(e))break;
+        x.error=String(e.message||e);await colaPoner(x);
+      }
+    }
+    const pendientes=(await colaTodos()).length;
+    _procesando=null;pintarResumenCola();
+    return{enviados,pendientes};
+  })();
+  return _procesando;
+}
+async function pintarResumenCola(){
+  const el=$('colaResumen');if(!el)return;
+  const n=(await colaTodos()).length;
+  el.innerHTML=n?'<div class="aviso">'+n+' registro(s) guardados en el teléfono, por enviar.</div>':'';
+}
+
+if('serviceWorker' in navigator&&location.protocol==='https:'){navigator.serviceWorker.register('service-worker.js').catch(()=>{});}
+arrancar();
+</script>
+</body>
+</html>
